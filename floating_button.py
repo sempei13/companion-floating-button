@@ -471,6 +471,12 @@ class ObjC:
         lib.class_addMethod.restype = ctypes.c_bool
         lib.class_addMethod.argtypes = [vp, vp, vp, ctypes.c_char_p]
         self.addr = ctypes.cast(lib.objc_msgSend, vp).value
+        # Intel Macs return big structs (NSRect is 32 bytes) through objc_msgSend_stret; arm64 has no such
+        # function. Calling plain objc_msgSend for one on Intel shifts every argument and crashes.
+        try:
+            self.addr_stret = ctypes.cast(lib.objc_msgSend_stret, vp).value
+        except AttributeError:
+            self.addr_stret = None
         self.protos = {}
 
     def cls(self, name):
@@ -483,7 +489,10 @@ class ObjC:
         # arm64 objc_msgSend must be called through a prototype matching the method exactly.
         key = (restype, tuple(argtypes))
         if key not in self.protos:
-            self.protos[key] = ctypes.CFUNCTYPE(restype, ctypes.c_void_p, ctypes.c_void_p, *argtypes)(self.addr)
+            big_struct = (isinstance(restype, type) and issubclass(restype, ctypes.Structure)
+                          and ctypes.sizeof(restype) > 16)
+            addr = self.addr_stret if big_struct and self.addr_stret else self.addr
+            self.protos[key] = ctypes.CFUNCTYPE(restype, ctypes.c_void_p, ctypes.c_void_p, *argtypes)(addr)
         return self.protos[key](obj, self.sel(sel), *args)
 
     def nsstring(self, text):
